@@ -35,7 +35,7 @@ Open `http://127.0.0.1:8000` in your browser.
 ## Run with Docker
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/github-code-map.git
+git clone https://github.com/ghostie-z/github-code-map.git
 cd github-code-map
 docker build -t github-code-map .
 docker run -p 8000:8000 github-code-map
