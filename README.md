@@ -23,7 +23,7 @@ An interactive dependency graph visualizer for GitHub repositories. Paste any pu
 ## Quick Start (Local)
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/github-code-map.git
+git clone https://github.com/ghostie-z/github-code-map.git
 cd github-code-map
 python3 -m venv .venv
 source .venv/bin/activate   # On Windows: .venv\Scripts\activate
