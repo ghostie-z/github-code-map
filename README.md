@@ -2,7 +2,6 @@
 
 An interactive dependency graph visualizer for GitHub repositories. Paste any public Python GitHub repository URL to map how files import and depend on each other, detect circular dependencies, and inspect hub files.
 
-**Live Demo:** https://YOUR_LIVE_URL.onrender.com *(update after deploying)*
 
 ## Features
 
