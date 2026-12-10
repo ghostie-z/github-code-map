@@ -15,7 +15,7 @@ app = FastAPI(title="GitHub Code Map")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 GITHUB_URL_REGEX = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
-MAX_REPO_SIZE_KB = 50000  # 50 MB limit for public free-tier hosting
+MAX_REPO_SIZE_KB = 300000
 
 
 class AnalyzeRequest(BaseModel):
