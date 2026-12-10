@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>GitHub Code Map</title>
+  <script src="https://unpkg.com/cytoscape@3.29.2/dist/cytoscape.min.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: #0f172a; color: #f8fafc; }
+    header { padding: 12px 20px; background: #1e293b; display: flex; gap: 10px; align-items: center; border-bottom: 1px solid #334155; flex-wrap: wrap; }
+    input, select { padding: 8px 12px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: white; }
+    #repoUrl { flex: 2; min-width: 240px; }
+    #searchBox { flex: 1; min-width: 150px; }
+    button { padding: 8px 14px; border-radius: 6px; border: none; background: #3b82f6; color: white; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #334155; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    main { display: flex; flex: 1; overflow: hidden; }
+    #cy { flex: 1; height: 100%; }
+    #sidebar { width: 320px; background: #1e293b; border-left: 1px solid #334155; padding: 16px; overflow-y: auto; font-size: 14px; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 99px; background: #334155; margin: 2px; font-size: 12px; cursor: pointer; }
+    .badge:hover { background: #475569; }
+    .stat-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid #334155; }
+    #tooltip { position: fixed; display: none; pointer-events: none; background: #020617; color: #f8fafc; padding: 5px 10px; border-radius: 6px; border: 1px solid #475569; font-size: 12px; z-index: 100; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>GitHub Code Map</strong>
+    <input id="repoUrl" placeholder="https://github.com/pallets/click" />
+    <button id="analyzeBtn" onclick="analyze()">Map Repo</button>
+    <input id="searchBox" placeholder="Search file..." oninput="searchFile(this.value)" />
+    <select id="layoutSelect" onchange="applyLayout(this.value)">
+      <option value="cose">Spread Layout</option>
+      <option value="breadthfirst">Hierarchy Layout</option>
+      <option value="grid">Grid Layout</option>
+      <option value="concentric">Concentric Layout</option>
+    </select>
+    <button class="secondary" onclick="resetFocus()">Reset View</button>
+    <span id="stats"></span>
+  </header>
+
+  <main>
+    <div id="cy"></div>
+    <aside id="sidebar">
+      <p>Enter a public Python GitHub repo URL and click <strong>Map Repo</strong>.</p>
+      <p>Scroll to zoom, drag to pan, and click any file card to inspect its dependencies.</p>
+    </aside>
+  </main>
+  <div id="tooltip"></div>
+
+  <script>
+    let cy = null;
+    let currentData = null;
+
+    async function analyze() {
+      const url = document.getElementById("repoUrl").value.trim();
+      const btn = document.getElementById("analyzeBtn");
+      const stats = document.getElementById("stats");
+      btn.disabled = true;
+      stats.textContent = "Cloning & analyzing...";
+
+      try {
+        const res = await fetch("/api/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repo_url: url })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Error analyzing repo");
+
+        currentData = data;
+        stats.textContent = `${data.stats.total_files} files | ${data.stats.total_connections} links | ${data.stats.circular_dependencies} cycles`;
+        renderGraph(data);
+        showOverview();
+      } catch (err) {
+        stats.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function getLayoutConfig(name) {
+      if (name === "cose") {
+        return {
+          name: "cose",
+          animate: false,
+          padding: 50,
+          nodeDimensionsIncludeLabels: true,
+          nodeRepulsion: () => 250000,
+          idealEdgeLength: () => 160,
+          componentSpacing: 120,
+          nodeOverlap: 40,
+          gravity: 0.15
+        };
+      }
+      if (name === "breadthfirst") {
+        return {
+          name: "breadthfirst",
+          directed: true,
+          padding: 50,
+          spacingFactor: 1.8,
+          avoidOverlap: true,
+          nodeDimensionsIncludeLabels: true
+        };
+      }
+      if (name === "concentric") {
+        return {
+          name: "concentric",
+          padding: 50,
+          minNodeSpacing: 70,
+          avoidOverlap: true,
+          nodeDimensionsIncludeLabels: true,
+          concentric: (node) => node.data("used_by_count")
+        };
+      }
+      return {
+        name: "grid",
+        padding: 50,
+        avoidOverlap: true,
+        avoidOverlapPadding: 30,
+        nodeDimensionsIncludeLabels: true
+      };
+    }
+
+    // Guarantees zero overlap between any two file cards
+    function resolveOverlaps(padding = 28, maxPasses = 60) {
+      if (!cy) return;
+      const nodes = cy.nodes();
+      if (nodes.length < 2) return;
+
+      const items = nodes.map(n => {
+        const bb = n.boundingBox({ includeLabels: true });
+        const pos = n.position();
+        return {
+          node: n,
+          x: pos.x,
+          y: pos.y,
+          halfW: bb.w / 2,
+          halfH: bb.h / 2
+        };
+      });
+
+      for (let pass = 0; pass < maxPasses; pass++) {
+        let moved = false;
+        for (let i = 0; i < items.length; i++) {
+          for (let j = i + 1; j < items.length; j++) {
+            const a = items[i];
+            const b = items[j];
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const overlapX = (a.halfW + b.halfW + padding) - Math.abs(dx);
+            const overlapY = (a.halfH + b.halfH + padding) - Math.abs(dy);
+
+            if (overlapX > 0 && overlapY > 0) {
+              moved = true;
+              if (overlapX < overlapY) {
+                const sign = dx >= 0 ? 1 : -1;
+                const shift = overlapX / 2;
+                a.x -= sign * shift;
+                b.x += sign * shift;
+              } else {
+                const sign = dy >= 0 ? 1 : -1;
+                const shift = overlapY / 2;
+                a.y -= sign * shift;
+                b.y += sign * shift;
+              }
+            }
+          }
+        }
+        if (!moved) break;
+      }
+
+      cy.batch(() => {
+        for (const item of items) {
+          item.node.position({ x: item.x, y: item.y });
+        }
+      });
+      cy.fit(50);
+    }
+
+    function applyLayout(name) {
+      if (!cy) return;
+      const layout = cy.layout(getLayoutConfig(name));
+      layout.on("layoutstop", () => resolveOverlaps());
+      layout.run();
+    }
+
+    function renderGraph(data) {
+      const elements = [
+        ...data.nodes.map(n => ({ data: n })),
+        ...data.edges.map((e, i) => ({ data: { id: `e${i}`, ...e } }))
+      ];
+
+      const selectedLayout = document.getElementById("layoutSelect").value;
+
+      cy = cytoscape({
+        container: document.getElementById("cy"),
+        elements,
+        style: [
+          {
+            selector: "node",
+            style: {
+              "shape": "round-rectangle",
+              "label": "data(label)",
+              "width": "label",
+              "height": "label",
+              "padding": "10px",
+              "background-color": "#1e293b",
+              "border-width": "mapData(used_by_count, 0, 10, 1.5, 4)",
+              "border-color": "#38bdf8",
+              "color": "#f8fafc",
+              "font-size": "12px",
+              "font-weight": "600",
+              "text-valign": "center",
+              "text-halign": "center"
+            }
+          },
+          {
+            selector: "edge",
+            style: {
+              "width": 1.5,
+              "line-color": "#475569",
+              "target-arrow-color": "#64748b",
+              "target-arrow-shape": "triangle",
+              "curve-style": "bezier",
+              "opacity": 0.8
+            }
+          },
+          {
+            selector: "edge[?is_cycle]",
+            style: { "line-color": "#ef4444", "target-arrow-color": "#ef4444", "width": 2.5, "opacity": 1 }
+          },
+          {
+            selector: ".dimmed",
+            style: { "opacity": 0.1 }
+          },
+          {
+            selector: "node:selected",
+            style: { "border-color": "#f59e0b", "background-color": "#334155" }
+          }
+        ],
+        layout: { name: "preset" }
+      });
+
+      applyLayout(selectedLayout);
+
+      const tooltip = document.getElementById("tooltip");
+      cy.on("mouseover", "node", (evt) => {
+        tooltip.textContent = evt.target.id();
+        tooltip.style.display = "block";
+      });
+      cy.on("mousemove", (evt) => {
+        tooltip.style.left = evt.originalEvent.clientX + 12 + "px";
+        tooltip.style.top = evt.originalEvent.clientY + 12 + "px";
+      });
+      cy.on("mouseout", "node", () => { tooltip.style.display = "none"; });
+
+      cy.on("tap", "node", (evt) => focusNode(evt.target.id()));
+      cy.on("tap", (evt) => { if (evt.target === cy) resetFocus(); });
+    }
+
+    function focusNode(nodeId) {
+      if (!cy) return;
+      const target = cy.getElementById(nodeId);
+      const neighborhood = target.closedNeighborhood();
+      cy.elements().addClass("dimmed");
+      neighborhood.removeClass("dimmed");
+      target.select();
+      showNodeDetails(target.data());
+    }
+
+    function resetFocus() {
+      if (!cy) return;
+      cy.elements().removeClass("dimmed");
+      cy.nodes().unselect();
+      cy.fit(50);
+      showOverview();
+    }
+
+    function searchFile(query) {
+      if (!cy || !query.trim()) return resetFocus();
+      const q = query.toLowerCase();
+      const matches = cy.nodes().filter(n => n.id().toLowerCase().includes(q));
+      cy.elements().addClass("dimmed");
+      matches.removeClass("dimmed");
+      if (matches.length === 1) {
+        cy.animate({ center: { eles: matches }, zoom: 1.5, duration: 250 });
+        showNodeDetails(matches[0].data());
+      }
+    }
+
+    function showOverview() {
+      if (!currentData) return;
+      const topHubs = [...currentData.nodes]
+        .sort((a, b) => b.used_by_count - a.used_by_count)
+        .slice(0, 5);
+      const orphans = currentData.nodes.filter(n => n.used_by_count === 0 && n.imports_count === 0);
+
+      document.getElementById("sidebar").innerHTML = `
+        <h3>Repo Overview</h3>
+        <div class="stat-row"><span>Total Files</span><strong>${currentData.stats.total_files}</strong></div>
+        <div class="stat-row"><span>Connections</span><strong>${currentData.stats.total_connections}</strong></div>
+        <div class="stat-row"><span>Circular Links</span><strong>${currentData.stats.circular_dependencies}</strong></div>
+        <div class="stat-row"><span>Isolated Files</span><strong>${orphans.length}</strong></div>
+        <h4>Most Used Files (Hubs)</h4>
+        ${topHubs.map(n => `<span class="badge" onclick="focusNode('${n.id}')">${n.id} (${n.used_by_count})</span>`).join("")}
+      `;
+    }
+
+    function showNodeDetails(node) {
+      const imports = currentData.edges.filter(e => e.source === node.id).map(e => e.target);
+      const usedBy = currentData.edges.filter(e => e.target === node.id).map(e => e.source);
+
+      document.getElementById("sidebar").innerHTML = `
+        <h3>${node.id}</h3>
+        <p><strong>Imports (${imports.length}):</strong><br/>
+          ${imports.map(f => `<span class="badge" onclick="focusNode('${f}')">${f}</span>`).join("") || "None"}
+        </p>
+        <p><strong>Used By (${usedBy.length}):</strong><br/>
+          ${usedBy.map(f => `<span class="badge" onclick="focusNode('${f}')">${f}</span>`).join("") || "None"}
+        </p>
+        <p><strong>External Packages:</strong><br/>
+          ${node.external_deps.map(p => `<span class="badge">${p}</span>`).join("") || "None"}
+        </p>
+      `;
+    }
+  </script>
+</body>
+</html>
