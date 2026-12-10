@@ -15,7 +15,7 @@ app = FastAPI(title="GitHub Code Map")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 GITHUB_URL_REGEX = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
-MAX_REPO_SIZE_KB = 300000
+MAX_REPO_SIZE_KB = 600000
 
 
 class AnalyzeRequest(BaseModel):
@@ -31,7 +31,7 @@ def check_repo_size(owner: str, repo: str):
             if data.get("size", 0) > MAX_REPO_SIZE_KB:
                 raise HTTPException(
                     status_code=400,
-                    detail="Repository is too large (>50 MB) for the public demo."
+                    detail="Repository is too large (>600 MB) for the public demo."
                 )
     except urllib.error.HTTPError as e:
         if e.code == 404:
